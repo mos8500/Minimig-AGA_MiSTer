@@ -9,7 +9,7 @@ on:
       seeds:
         description: 'JSON list of seeds, for example [1,2,3]'
         required: true
-        default: '[1,2,3,4,5,6,7,8]'
+        default: '[9,10,11,12,13,14,15,16]'
   push:
     branches:
       - claude/project-thread-ghxnxc
@@ -31,7 +31,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        seed: ${{ fromJSON(github.event.inputs.seeds || '[1,2,3,4,5,6,7,8]') }}
+        seed: ${{ fromJSON(github.event.inputs.seeds || '[9,10,11,12,13,14,15,16]') }}
     steps:
       - name: Check out
         uses: actions/checkout@v4
@@ -84,7 +84,7 @@ jobs:
           if [ -s "$PATHS" ]; then
             cat "$PATHS"
             # Annotations are one line, so encode newlines. Keep it short.
-            BODY=$(sort -t'|' -k3 -g "$PATHS" | head -n 25 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
+            BODY=$(grep -E '^(==|ERROR|; *-?[0-9])' "$PATHS" | head -n 40 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
             echo "::warning title=Seed ${{ matrix.seed }} failing paths::${BODY}"
           fi
 
