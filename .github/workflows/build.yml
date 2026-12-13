@@ -1,0 +1,88 @@
+name: Build core
+
+# Compiles the unmodified core with Quartus 17.0.2 Lite in Docker.
+# Started manually from the Actions tab ("Run workflow").
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  QUARTUS_IMAGE: theypsilon/quartus-lite-c5:17.0.2
+  PROJECT: Minimig
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Free disk space for the Quartus image
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Pull Quartus image
+        run: docker pull "$QUARTUS_IMAGE"
+
+      - name: Compile with Quartus
+        run: |
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE:/project" \
+            -w /project \
+            "$QUARTUS_IMAGE" \
+            quartus_sh --flow compile "$PROJECT.qpf"
+
+      - name: Fix file ownership
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+
+      - name: Timing summary
+        if: always()
+        run: |
+          STA="output_files/$PROJECT.sta.rpt"
+          SUMMARY="output_files/$PROJECT.sta.summary"
+          if [ ! -f "$SUMMARY" ]; then
+            echo "::warning::No timing report found ($SUMMARY)."
+            exit 0
+          fi
+          echo "===== $SUMMARY ====="
+          cat "$SUMMARY"
+          echo
+          echo "===== Per-corner setup/hold summaries from $STA ====="
+          grep -A 12 -E "^; (Slow|Fast) [0-9]+mV [-0-9]+C Model (Setup|Hold) Summary" "$STA" || true
+
+          # Worst slack over all corners and analysis types.
+          WORST=$(awk -F': ' '/^Slack/ {print $2+0}' "$SUMMARY" | sort -g | head -n1)
+          {
+            echo "## Timing"
+            echo
+            echo "Worst slack over all corners: **${WORST} ns**"
+            echo
+            echo '```'
+            cat "$SUMMARY"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if awk "BEGIN{exit !($WORST < 0)}"; then
+            echo "::warning::Timing NOT met: worst slack ${WORST} ns. Build is not ready to use."
+          else
+            echo "::notice::Timing met: worst slack ${WORST} ns."
+          fi
+
+      - name: Upload RBF
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.PROJECT }}-rbf-${{ github.sha }}
+          path: output_files/${{ env.PROJECT }}.rbf
+          if-no-files-found: error
+
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.PROJECT }}-reports-${{ github.sha }}
+          path: output_files/*.rpt
+          if-no-files-found: ignore
