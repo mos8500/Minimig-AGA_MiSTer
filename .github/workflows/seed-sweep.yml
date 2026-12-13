@@ -1,0 +1,102 @@
+name: Seed sweep
+
+# Compiles the core once per fitter seed, in parallel, to find a seed
+# that meets timing. Only the SEED line of Minimig.qsf is changed in each
+# job's checkout; nothing is committed back.
+on:
+  workflow_dispatch:
+    inputs:
+      seeds:
+        description: 'JSON list of seeds, for example [1,2,3]'
+        required: true
+        default: '[1,2,3,4,5,6,7,8]'
+
+permissions:
+  contents: read
+
+env:
+  QUARTUS_IMAGE: theypsilon/quartus-lite-c5:17.0.2
+  PROJECT: Minimig
+
+jobs:
+  fit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        seed: ${{ fromJSON(github.event.inputs.seeds || '[1,2,3,4,5,6,7,8]') }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Set seed ${{ matrix.seed }}
+        run: |
+          sed -i -E 's/^set_global_assignment -name SEED .*/set_global_assignment -name SEED ${{ matrix.seed }}/' "$PROJECT.qsf"
+          grep -n "name SEED" "$PROJECT.qsf"
+
+      - name: Free disk space for the Quartus image
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+
+      - name: Pull Quartus image
+        run: docker pull "$QUARTUS_IMAGE"
+
+      - name: Compile with Quartus
+        run: |
+          docker run --rm -v "$GITHUB_WORKSPACE:/project" -w /project "$QUARTUS_IMAGE" \
+            quartus_sh --flow compile "$PROJECT.qpf"
+
+      - name: List failing paths
+        if: always()
+        continue-on-error: true
+        run: |
+          docker run --rm -v "$GITHUB_WORKSPACE:/project" -w /project "$QUARTUS_IMAGE" \
+            quartus_sta -t .github/timing_paths.tcl "$PROJECT"
+
+      - name: Fix file ownership
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+
+      - name: Timing summary
+        if: always()
+        run: |
+          SUMMARY="output_files/$PROJECT.sta.summary"
+          if [ ! -f "$SUMMARY" ]; then
+            echo "::warning title=Seed ${{ matrix.seed }}::No timing report found."
+            exit 0
+          fi
+          cat "$SUMMARY"
+          WORST=$(awk -F': ' '/^Slack/ {print $2+0}' "$SUMMARY" | sort -g | head -n1)
+          # Worst setup slack and total negative slack per clock, one line each.
+          PER_CLOCK=$(awk '/^Type/ {t=$0; sub(/^Type *: /,"",t)} /^Slack/ {s=$3} /^TNS/ {if (s+0<0) printf "%s slack %s TNS %s%%0A", t, s, $3}' "$SUMMARY")
+          if awk "BEGIN{exit !($WORST < 0)}"; then
+            echo "::warning title=Seed ${{ matrix.seed }} FAILS::worst slack ${WORST} ns%0A${PER_CLOCK}"
+          else
+            echo "::notice title=Seed ${{ matrix.seed }} MEETS TIMING::worst slack ${WORST} ns"
+          fi
+          PATHS="output_files/failing_paths.txt"
+          if [ -s "$PATHS" ]; then
+            cat "$PATHS"
+            # Annotations are one line, so encode newlines. Keep it short.
+            BODY=$(grep -E '^(==|ERROR|; *-?[0-9])' "$PATHS" | head -n 40 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
+            echo "::warning title=Seed ${{ matrix.seed }} failing paths::${BODY}"
+          fi
+
+      - name: Upload RBF
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.PROJECT }}-seed${{ matrix.seed }}-rbf
+          path: output_files/${{ env.PROJECT }}.rbf
+          if-no-files-found: ignore
+
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.PROJECT }}-seed${{ matrix.seed }}-reports
+          path: |
+            output_files/*.rpt
+            output_files/*.summary
+            output_files/failing_paths.txt
+          if-no-files-found: ignore
