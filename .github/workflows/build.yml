@@ -69,7 +69,7 @@ jobs:
           if awk "BEGIN{exit !($WORST < 0)}"; then
             echo "::warning::Timing NOT met: worst slack ${WORST} ns. Build is not ready to use."
           else
-            echo "Timing met: worst slack ${WORST} ns."
+            echo "::notice::Timing met: worst slack ${WORST} ns."
           fi
 
       - name: Upload RBF
